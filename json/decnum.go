@@ -29,14 +29,27 @@ func (d *decodeState) floatAt(i, bitSize int) (f float64, end int, ok bool) {
 	}
 	var m uint64
 	j := i
-	for j < len(s) && s[j]-'0' < 10 {
-		m = m*10 + uint64(s[j]-'0')
+	if i < len(s) && s[i] == '0' {
 		j++
+		if j < len(s) && s[j]-'0' < 10 {
+			d.bad()
+		}
+	} else {
+		if len(s)-j >= 8 {
+			if w := jsonsimd.Load64(s, j) ^ asciiZeros; (w+0x7676767676767676|w)&0x8080808080808080 == 0 {
+				m = parse8(w)
+				j += 8
+			}
+		}
+		for j < len(s) && s[j]-'0' < 10 {
+			m = m*10 + uint64(s[j]-'0')
+			j++
+		}
+		if j == i {
+			d.bad()
+		}
 	}
 	nd := j - i
-	if nd == 0 || s[i] == '0' && nd > 1 {
-		d.bad()
-	}
 	k := 0
 	if j < len(s) && s[j] == '.' {
 		j++
@@ -197,16 +210,57 @@ func (d *decodeState) intValue(pl *decPlan, p unsafe.Pointer) {
 	if neg {
 		i++
 	}
-	var m uint64
-	j := i
-	for j < len(s) && s[j]-'0' < 10 {
-		m = m*10 + uint64(s[j]-'0')
-		j++
-	}
-	nd := j - i
-	if nd == 0 || s[i] == '0' && nd > 1 {
+	if i >= len(s) {
 		d.bad()
 	}
+	d0 := s[i] - '0'
+	if d0 >= 10 {
+		d.bad()
+	}
+	var m uint64
+	j := i
+	if i+1 >= len(s) || s[i+1]-'0' >= 10 {
+		m = uint64(d0)
+		j = i + 1
+	} else {
+		if d0 == 0 {
+			d.bad()
+		}
+		done := false
+		if len(s)-j >= 8 {
+			w := jsonsimd.Load64(s, j) ^ asciiZeros
+			if stop := (w + 0x7676767676767676 | w) & 0x8080808080808080; stop != 0 {
+				n := bits.TrailingZeros64(stop) >> 3
+				m = parse8(w << (64 - 8*uint(n)))
+				j += n
+				done = true
+			} else {
+				m = parse8(w)
+				j += 8
+				if len(s)-j >= 8 {
+					w = jsonsimd.Load64(s, j) ^ asciiZeros
+					if stop := (w + 0x7676767676767676 | w) & 0x8080808080808080; stop != 0 {
+						n := bits.TrailingZeros64(stop) >> 3
+						if n > 0 {
+							m = m*pow10u[n] + parse8(w<<(64-8*uint(n)))
+							j += n
+						}
+						done = true
+					} else {
+						m = m*1e8 + parse8(w)
+						j += 8
+					}
+				}
+			}
+		}
+		if !done {
+			for j < len(s) && s[j]-'0' < 10 {
+				m = m*10 + uint64(s[j]-'0')
+				j++
+			}
+		}
+	}
+	nd := j - i
 	end := j
 	isInt := true
 	if end < len(s) && (s[end] == '.' || s[end]|0x20 == 'e') {
