@@ -27,16 +27,78 @@ func (d *decodeState) floatAt(i, bitSize int) (f float64, end int, ok bool) {
 	if neg {
 		i++
 	}
-	var m uint64
-	j := i
-	for j < len(s) && s[j]-'0' < 10 {
-		m = m*10 + uint64(s[j]-'0')
-		j++
-	}
-	nd := j - i
-	if nd == 0 || s[i] == '0' && nd > 1 {
+	if i >= len(s) {
 		d.bad()
 	}
+	var m uint64
+	j := i
+	if s[i] == '0' {
+		j++
+		if j < len(s) && s[j]-'0' < 10 {
+			d.bad()
+		}
+		goto intDone
+	}
+	{
+		d0 := s[i] - '0'
+		if d0 >= 10 {
+			d.bad()
+		}
+		if i+1 >= len(s) || s[i+1]-'0' >= 10 {
+			m = uint64(d0)
+			j = i + 1
+			goto intDone
+		}
+		d1 := s[i+1] - '0'
+		if len(s)-i < 8 {
+			m = uint64(d0)*10 + uint64(d1)
+			j = i + 2
+			for uint(j) < uint(len(s)) {
+				c := s[j] - '0'
+				if c >= 10 {
+					break
+				}
+				m = m*10 + uint64(c)
+				j++
+			}
+			goto intDone
+		}
+		rem := s[i:]
+		_ = rem[7]
+		m = uint64(d0)*10 + uint64(d1)
+		if d2 := rem[2] - '0'; d2 >= 10 {
+			j = i + 2
+			goto intDone
+		} else if m = m*10 + uint64(d2); rem[3]-'0' >= 10 {
+			j = i + 3
+			goto intDone
+		} else if m = m*10 + uint64(rem[3]-'0'); rem[4]-'0' >= 10 {
+			j = i + 4
+			goto intDone
+		} else if m = m*10 + uint64(rem[4]-'0'); rem[5]-'0' >= 10 {
+			j = i + 5
+			goto intDone
+		} else if m = m*10 + uint64(rem[5]-'0'); rem[6]-'0' >= 10 {
+			j = i + 6
+			goto intDone
+		} else if m = m*10 + uint64(rem[6]-'0'); rem[7]-'0' >= 10 {
+			j = i + 7
+			goto intDone
+		} else {
+			m = m*10 + uint64(rem[7]-'0')
+			j = i + 8
+			for uint(j) < uint(len(s)) {
+				c := s[j] - '0'
+				if c >= 10 {
+					break
+				}
+				m = m*10 + uint64(c)
+				j++
+			}
+		}
+	}
+intDone:
+	nd := j - i
 	k := 0
 	if j < len(s) && s[j] == '.' {
 		j++
@@ -197,16 +259,72 @@ func (d *decodeState) intValue(pl *decPlan, p unsafe.Pointer) {
 	if neg {
 		i++
 	}
-	var m uint64
-	j := i
-	for j < len(s) && s[j]-'0' < 10 {
-		m = m*10 + uint64(s[j]-'0')
-		j++
-	}
-	nd := j - i
-	if nd == 0 || s[i] == '0' && nd > 1 {
+	if i >= len(s) {
 		d.bad()
 	}
+	d0 := s[i] - '0'
+	if d0 >= 10 {
+		d.bad()
+	}
+	var m uint64
+	j := i
+	if i+1 >= len(s) || s[i+1]-'0' >= 10 {
+		m = uint64(d0)
+		j = i + 1
+	} else {
+		if d0 == 0 {
+			d.bad()
+		}
+		d1 := s[i+1] - '0'
+		m = uint64(d0)*10 + uint64(d1)
+		if len(s)-i >= 8 {
+			rem := s[i:]
+			_ = rem[7]
+			if c := rem[2] - '0'; c >= 10 {
+				j = i + 2
+			} else if m = m*10 + uint64(c); rem[3]-'0' >= 10 {
+				j = i + 3
+			} else if m = m*10 + uint64(rem[3]-'0'); rem[4]-'0' >= 10 {
+				j = i + 4
+			} else if m = m*10 + uint64(rem[4]-'0'); rem[5]-'0' >= 10 {
+				j = i + 5
+			} else if m = m*10 + uint64(rem[5]-'0'); rem[6]-'0' >= 10 {
+				j = i + 6
+			} else if m = m*10 + uint64(rem[6]-'0'); rem[7]-'0' >= 10 {
+				j = i + 7
+			} else {
+				m = m*10 + uint64(rem[7]-'0')
+				j = i + 8
+				if j < len(s) && s[j]-'0' < 10 {
+					if len(s)-j >= 8 && s[j+1]-'0' < 10 && s[j+2]-'0' < 10 {
+						if w := jsonsimd.Load64(s, j) ^ asciiZeros; (w+0x7676767676767676|w)&0x8080808080808080 == 0 {
+							m = m*1e8 + parse8(w)
+							j += 8
+						}
+					}
+					for uint(j) < uint(len(s)) {
+						c := s[j] - '0'
+						if c >= 10 {
+							break
+						}
+						m = m*10 + uint64(c)
+						j++
+					}
+				}
+			}
+		} else {
+			j = i + 2
+			for uint(j) < uint(len(s)) {
+				c := s[j] - '0'
+				if c >= 10 {
+					break
+				}
+				m = m*10 + uint64(c)
+				j++
+			}
+		}
+	}
+	nd := j - i
 	end := j
 	isInt := true
 	if end < len(s) && (s[end] == '.' || s[end]|0x20 == 'e') {
