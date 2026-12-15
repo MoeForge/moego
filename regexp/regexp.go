@@ -10,7 +10,6 @@ package regexp
 
 import (
 	"regexp/syntax"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -39,7 +38,7 @@ type core struct {
 	// tree is the parsed expression of patterns that need the engines,
 	// until they are first built. Later builds parse expr again.
 	tree atomic.Pointer[syntax.Regexp]
-	eng  atomic.Pointer[engines]
+	eng  engStore
 	mu   sync.Mutex
 
 	// matchFn is match specialized for the plan at compile time.
@@ -56,46 +55,27 @@ type core struct {
 type engines struct {
 	prog    *prog
 	fwd     atomic.Pointer[lazyDFA]
+	state   atomic.Uint32 // engUsed | engWatched; on fwd's cache line
+	oneOnce sync.Once
 	rev     atomic.Pointer[lazyDFA]
 	inner   atomic.Pointer[lazyDFA] // planInner: reverse DFA of the part before the literal
 	long    atomic.Pointer[lazyDFA] // anchored forward DFA for leftmost-longest ends
 	fixed   []int32                 // capInfo.fixed
 	caps    atomic.Pointer[capInfo]
 	pike    sync.Pool
-	capPool sync.Pool   // *capScratch
-	used    atomic.Bool // a search ran since the last collection
-	oneOnce sync.Once
+	capPool sync.Pool    // *capScratch
 	one     *onePassProg // capture search for anchored patterns, built by oneOnce
 }
 
+const (
+	engWatched uint32 = 1 << 0  // a gcWatch finalizer is currently armed
+	engUsed    uint32 = 1 << 31 // a search ran since the last collection (sign bit for single TESTL)
+)
+
 func (e *engines) touch() {
-	if !e.used.Load() {
-		e.used.Store(true)
+	if int32(e.state.Load()) >= 0 {
+		e.state.Or(engUsed)
 	}
-}
-
-// gcWatch releases the engines of a pattern once they go unused for a whole
-// collection cycle. It is unreachable as soon as it is armed, so its
-// finalizer runs after the next collection; while the engines are in use it
-// re-arms itself.
-type gcWatch struct {
-	c *core
-	e *engines
-}
-
-func watch(c *core, e *engines) {
-	runtime.SetFinalizer(&gcWatch{c, e}, (*gcWatch).collected)
-}
-
-func (w *gcWatch) collected() {
-	if w.c.eng.Load() != w.e {
-		return
-	}
-	if w.e.used.Swap(false) {
-		watch(w.c, w.e)
-		return
-	}
-	w.c.eng.CompareAndSwap(w.e, nil)
 }
 
 // Compile parses a regular expression and returns, if successful, a Regexp
@@ -658,9 +638,8 @@ func (c *core) buildEngines() *engines {
 		// submatch search does not parse the expression again.
 		e.fixed = capOffsets(re, c.numSubexp)
 	}
-	e.used.Store(true)
-	c.eng.Store(e)
-	watch(c, e)
+	e.state.Store(engUsed)
+	c.storeAndWatch(e)
 	return e
 }
 

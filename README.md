@@ -407,7 +407,8 @@ func main() {
 `*regexp.Regexp` is a type of this package, so code that takes the
 standard library's type needs that type. Matching state is built on demand
 and released when unused, so the first searches after compiling a pattern
-or after an idle period take longer.
+or after an idle period take longer. `SetKeepIdleState(true)` keeps that
+state across idle garbage collections for long-lived processes.
 
 ## png
 
